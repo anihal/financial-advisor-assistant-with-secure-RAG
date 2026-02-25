@@ -50,11 +50,6 @@ def create_app() -> FastAPI:
     app.include_router(documents.router, prefix="/api/v1/documents", tags=["documents"])
     app.include_router(chat.router,      prefix="/api/v1/chat",      tags=["chat"])
 
-    # Uncomment as they are implemented:
-    # from app.api.routes import reports, audit
-    # app.include_router(reports.router, prefix="/api/v1/reports", tags=["reports"])
-    # app.include_router(audit.router,   prefix="/api/v1/audit",   tags=["audit"])
-
     return app
 
 

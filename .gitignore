@@ -31,3 +31,4 @@ pgdata/
 
 # Logs
 *.log
+.claude/

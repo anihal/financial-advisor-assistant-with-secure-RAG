@@ -114,10 +114,6 @@ async def chat_endpoint(
             },
         )
     except Exception as exc:
-        import logging, traceback
-        logging.getLogger(__name__).error(
-            "Agent execution failed:\n%s", traceback.format_exc()
-        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Agent execution failed: {exc}",
