@@ -1,0 +1,65 @@
+version: "3.9"
+
+# ── Standard dev setup (Ollama runs natively on the Mac host) ──────────────
+#
+# Ollama Mac app serves on http://localhost:11434 on your Mac.
+# Containers reach it via the Docker-managed host alias host.docker.internal.
+# The extra_hosts entry below makes that alias work on any OS (it's automatic
+# on Docker Desktop for Mac, but explicit here for portability).
+#
+# To start only the db + backend (recommended for Apple Silicon dev):
+#   docker compose up db backend --build
+#
+# The frontend is intentionally omitted here — run it locally for HMR:
+#   cd frontend && npm install && npm run dev
+
+services:
+
+  # ── PostgreSQL + pgvector ─────────────────────────────────────────────────
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: fin_advisor_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER:     ${POSTGRES_USER:-finuser}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-finpassword}
+      POSTGRES_DB:       ${POSTGRES_DB:-findb}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-finuser} -d ${POSTGRES_DB:-findb}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── FastAPI backend ───────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: fin_advisor_backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Override DB URL to use the Docker service name, not localhost.
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-finuser}:${POSTGRES_PASSWORD:-finpassword}@db:5432/${POSTGRES_DB:-findb}
+      # Point at the Mac-native Ollama app via the host bridge.
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+    extra_hosts:
+      # Ensures host.docker.internal resolves to the Mac host IP from inside
+      # the container. Docker Desktop handles this automatically on Mac, but
+      # the explicit entry keeps things portable and self-documenting.
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:
