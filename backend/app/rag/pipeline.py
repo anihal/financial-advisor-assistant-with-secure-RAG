@@ -47,8 +47,9 @@ def format_context(chunks: list[RetrievedChunk]) -> str:
 
     parts: list[str] = []
     for i, chunk in enumerate(chunks, start=1):
+        page_num = chunk.metadata.get("page_number")
+        location = f"page {page_num}" if page_num else f"doc {chunk.document_id}"
         parts.append(
-            f"[{i}] (doc_id={chunk.document_id}, "
-            f"similarity={chunk.similarity:.2f})\n{chunk.chunk_text}"
+            f"[{i}] ({location} | similarity={chunk.similarity:.2f})\n{chunk.chunk_text}"
         )
     return "\n\n---\n\n".join(parts)

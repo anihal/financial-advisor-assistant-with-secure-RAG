@@ -73,9 +73,11 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------ #
     # RAG
     # ------------------------------------------------------------------ #
-    CHUNK_SIZE: int = 512
-    CHUNK_OVERLAP: int = 64
-    RETRIEVER_TOP_K: int = 5
+    # chunk_size=1000 keeps paragraphs intact; overlap=200 bridges split boundaries.
+    CHUNK_SIZE: int = 1000
+    CHUNK_OVERLAP: int = 200
+    # k=10 retrieves ~10 pages of context — wide enough for deep financial PDFs.
+    RETRIEVER_TOP_K: int = 10
     # nomic-embed-text → 768  |  text-embedding-3-small → 1536
     EMBEDDING_DIMENSIONS: int = 768
 

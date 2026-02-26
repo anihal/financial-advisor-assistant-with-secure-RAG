@@ -21,7 +21,8 @@ pydantic-settings==2.6.1
 python-dotenv==1.0.1
 
 # Document processing
-pypdf==5.1.0
+pymupdf==1.25.3          # replaces pypdf — far superior parsing of financial PDFs
+pypdf==5.1.0             # kept as transitive dep of unstructured
 python-multipart==0.0.18
 unstructured==0.16.11
 
