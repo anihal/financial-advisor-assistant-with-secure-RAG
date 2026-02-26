@@ -16,6 +16,8 @@ export interface Message {
   timestamp: Date;
   isLoading?: boolean;
   isError?: boolean;
+  /** Label of the agent step currently executing (e.g. "Retrieving financial documents"). */
+  currentStep?: string;
 }
 
 export interface ChatRequest {

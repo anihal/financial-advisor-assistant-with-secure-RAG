@@ -5,6 +5,29 @@ import remarkGfm from 'remark-gfm';
 import type { Message } from '../../types';
 import TypingIndicator from './TypingIndicator';
 
+// ---------------------------------------------------------------------------
+// Step indicator — shown while the agent is executing a named node
+// ---------------------------------------------------------------------------
+function StepIndicator({ label }: { label: string }) {
+  return (
+    <div className="flex items-center gap-2.5 px-1 py-0.5" aria-label={label} aria-live="polite">
+      {/* Spinning ring */}
+      <span
+        className="w-3.5 h-3.5 rounded-full border-2 border-slate-600 border-t-accent flex-shrink-0"
+        style={{ animation: 'stepSpin 0.8s linear infinite' }}
+      />
+      <span className="text-xs text-slate-400 font-mono tracking-wide">
+        {label}&hellip;
+      </span>
+      <style>{`
+        @keyframes stepSpin {
+          to { transform: rotate(360deg); }
+        }
+      `}</style>
+    </div>
+  );
+}
+
 const ACTION_LABELS: Record<string, string> = {
   query:     'Q&A',
   summarize: 'SUMMARY',
@@ -74,7 +97,9 @@ export default function MessageBubble({ message }: Props) {
           `}
         >
           {message.isLoading ? (
-            <TypingIndicator />
+            message.currentStep
+              ? <StepIndicator label={message.currentStep} />
+              : <TypingIndicator />
           ) : (
             <ReactMarkdown
               remarkPlugins={[remarkGfm]}

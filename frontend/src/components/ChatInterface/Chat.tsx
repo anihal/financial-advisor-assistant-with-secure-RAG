@@ -45,6 +45,10 @@ export default function Chat() {
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
+  // Accumulates streamed tokens so we pass a full string to updateMessage
+  // (the store patch replaces `content`, not appends to it).
+  const streamedContentRef = useRef('');
+
   // Auto-scroll on new messages.
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -63,56 +67,67 @@ export default function Chat() {
     const trimmed = query.trim();
     if (!trimmed || isSending) return;
 
-    // Generate stable IDs without an external library.
-    const userId = crypto.randomUUID();
+    const userId    = crypto.randomUUID();
     const loadingId = crypto.randomUUID();
 
-    addMessage({
-      id: userId,
-      role: 'user',
-      content: trimmed,
-      timestamp: new Date(),
-    });
-
-    addMessage({
-      id: loadingId,
-      role: 'assistant',
-      content: '',
-      timestamp: new Date(),
-      isLoading: true,
-    });
+    addMessage({ id: userId,    role: 'user',      content: trimmed, timestamp: new Date() });
+    addMessage({ id: loadingId, role: 'assistant',  content: '',      timestamp: new Date(), isLoading: true });
 
     setQuery('');
     setIsSending(true);
+    streamedContentRef.current = '';
 
-    try {
-      const { data } = await chatApi.sendMessage({
-        query: trimmed,
-        action_type: activeActionType,
-        document_ids:
-          selectedDocumentIds.length > 0 ? selectedDocumentIds : undefined,
-      });
+    const controller = chatApi.streamMessage(
+      {
+        query:        trimmed,
+        action_type:  activeActionType,
+        document_ids: selectedDocumentIds.length > 0 ? selectedDocumentIds : undefined,
+      },
+      {
+        // ── Node starts: show step label inside the loading bubble ────────
+        onStep: (_step, label) => {
+          updateMessage(loadingId, { currentStep: label, isLoading: true });
+        },
 
-      updateMessage(loadingId, {
-        content: data.answer,
-        actionType: data.action_type as ActionType,
-        retrievedChunkIds: data.retrieved_chunk_ids,
-        auditId: data.audit_id,
-        isLoading: false,
-      });
-    } catch (err) {
-      updateMessage(loadingId, {
-        content:
-          err instanceof Error
-            ? err.message
-            : 'An unexpected error occurred. Please try again.',
-        isLoading: false,
-        isError: true,
-      });
-    } finally {
-      setIsSending(false);
-      textareaRef.current?.focus();
-    }
+        // ── LLM tokens: replace step indicator with live text ─────────────
+        onToken: (content) => {
+          streamedContentRef.current += content;
+          updateMessage(loadingId, {
+            content:     streamedContentRef.current,
+            isLoading:   false,
+            currentStep: undefined,
+          });
+        },
+
+        // ── Stream finished: attach metadata from the done event ──────────
+        onDone: (result) => {
+          updateMessage(loadingId, {
+            actionType:        result.action_type as ActionType,
+            retrievedChunkIds: result.retrieved_chunk_ids,
+            auditId:           result.audit_id,
+            isLoading:         false,
+            currentStep:       undefined,
+          });
+          setIsSending(false);
+          textareaRef.current?.focus();
+        },
+
+        // ── Backend or network error ───────────────────────────────────────
+        onError: (detail) => {
+          updateMessage(loadingId, {
+            content:     detail || 'An unexpected error occurred. Please try again.',
+            isLoading:   false,
+            isError:     true,
+            currentStep: undefined,
+          });
+          setIsSending(false);
+          textareaRef.current?.focus();
+        },
+      },
+    );
+
+    // Clean up the stream if the component unmounts mid-flight.
+    return () => controller.abort();
   };
 
   // Submit on Enter, newline on Shift+Enter.
