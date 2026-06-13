@@ -21,10 +21,16 @@ pydantic-settings==2.6.1
 python-dotenv==1.0.1
 
 # Document processing
-pymupdf==1.25.3          # replaces pypdf — far superior parsing of financial PDFs
-pypdf==5.1.0             # kept as transitive dep of unstructured
+pymupdf==1.25.3          # PDF text + geometry-based table extraction
 python-multipart==0.0.18
-unstructured==0.16.11
+openpyxl==3.1.5          # .xlsx / .xlsm spreadsheet parsing (row-aware)
+python-docx==1.1.2       # .docx parsing (paragraphs, headings, tables)
+chardet==5.2.0           # encoding detection for non-UTF-8 text/CSV exports
+
+# Optional — OCR fallback for scanned (image-only) PDF pages. Also requires
+# the system 'tesseract' binary. Parsing degrades gracefully without these.
+# pytesseract==0.3.13
+# Pillow==11.0.0
 
 # HTTP client (for Ollama provider)
 httpx==0.28.1

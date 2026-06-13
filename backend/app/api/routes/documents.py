@@ -9,8 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
 from app.services.document_service import (
+    DocumentProcessingError,
     DuplicateDocumentError,
     EmptyDocumentError,
+    UnsupportedDocumentError,
     delete_document,
     get_document,
     list_documents,
@@ -26,8 +28,18 @@ _ALLOWED_TYPES: frozenset[str] = frozenset(
         "application/pdf",
         "text/plain",
         "text/csv",
+        "text/tab-separated-values",
         "text/markdown",
         "text/x-markdown",
+        "text/html",
+        "application/json",
+        # Office formats
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",  # .xlsx
+        "application/vnd.ms-excel.sheet.macroEnabled.12",  # .xlsm
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",  # .docx
+        # Some browsers send a generic stream for CSV/Office uploads; the
+        # extension-based parser registry is the real gate on file type.
+        "application/octet-stream",
     }
 )
 
@@ -99,7 +111,11 @@ async def upload_document_route(
         doc = await upload_document(db=db, file=file)
     except DuplicateDocumentError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
-    except EmptyDocumentError as exc:
+    except UnsupportedDocumentError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(exc)
+        )
+    except (EmptyDocumentError, DocumentProcessingError) as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         )

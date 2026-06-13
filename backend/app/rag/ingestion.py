@@ -1,74 +1,33 @@
 from __future__ import annotations
 
-from pathlib import Path
-
-import fitz  # PyMuPDF — significantly better PDF parsing than pypdf for
-             # complex financial layouts (tables, columns, footnotes, ligatures)
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_core.documents import Document as LCDocument
 
 from app.core.config import get_settings
+from app.rag.parsing import ParsedElement, parse_document
 
 _settings = get_settings()
 
-_PDF_SUFFIXES  = {".pdf"}
-_TEXT_SUFFIXES = {".txt", ".md", ".csv", ".json", ".html", ".rst"}
-
 
 # ---------------------------------------------------------------------------
-# Private loaders
+# Provenance header
 # ---------------------------------------------------------------------------
 
-def _load_pdf_pages(content: bytes, filename: str) -> list[LCDocument]:
+def _provenance_header(filename: str, metadata: dict) -> str:
+    """Build the ``[Source: …]`` header prepended to every chunk's text.
+
+    The format is kept byte-compatible with the regex in
+    ``retriever._parse_header`` so retrieval can recover the source and page
+    without a separate metadata column:
+
+        [Source: report.pdf | Page 12 of 48]
+        [Source: holdings.csv]
     """
-    Extract text from each page of a PDF as a separate ``LCDocument``.
-
-    Why per-page extraction matters
-    --------------------------------
-    Extracting the whole PDF into one string first and then splitting loses
-    all page boundaries.  Splitting *after* extraction means chunks can span
-    multiple pages with no indication of where they came from.  By working
-    page-by-page we preserve the ``page_number`` and ``total_pages`` fields
-    in every chunk's metadata, which the splitter propagates automatically
-    via ``split_documents``.
-
-    Why PyMuPDF over pypdf
-    -----------------------
-    pypdf relies on a simple content-stream parser that struggles with:
-    - Ligature / glyph substitutions common in typeset financial reports
-    - Multi-column layouts (reads columns left-to-right across the page)
-    - Compressed or XRef-rebuilt streams produced by some PDF writers
-
-    PyMuPDF (libmupdf) is a mature C library used in production document
-    pipelines; it handles all of the above and typically extracts 2-5× more
-    usable text from dense financial PDFs.
-    """
-    doc = fitz.open(stream=content, filetype="pdf")
-    total = len(doc)
-    pages: list[LCDocument] = []
-
-    for page_num in range(total):
-        text = doc[page_num].get_text()
-        if text.strip():
-            pages.append(
-                LCDocument(
-                    page_content=text,
-                    metadata={
-                        "source":       filename,
-                        "page_number":  page_num + 1,   # 1-based for human display
-                        "total_pages":  total,
-                    },
-                )
-            )
-
-    doc.close()
-    return pages
-
-
-def _load_text(content: bytes, filename: str) -> list[LCDocument]:
-    """Decode raw bytes as UTF-8 and wrap in a single LCDocument."""
-    text = content.decode("utf-8", errors="replace")
-    return [LCDocument(page_content=text, metadata={"source": filename})]
+    page = metadata.get("page_number")
+    total = metadata.get("total_pages")
+    if page is not None and total is not None:
+        return f"[Source: {filename} | Page {page} of {total}]\n\n"
+    return f"[Source: {filename}]\n\n"
 
 
 # ---------------------------------------------------------------------------
@@ -81,81 +40,107 @@ def ingest_file(
     chunk_size: int | None = None,
     chunk_overlap: int | None = None,
 ) -> list[LCDocument]:
-    """
-    Load a file from raw bytes and split it into overlapping text chunks.
+    """Parse a file into provenance-tagged, embedding-ready text chunks.
 
-    Supports PDF and plain-text formats (txt, csv, md, …).  Chunk size and
-    overlap default to the values in Settings but can be overridden per-call
-    for testing or custom ingestion jobs.
+    Parsing is delegated to :func:`app.rag.parsing.parse_document`, which
+    returns structured elements (prose, headings, and Markdown tables) with
+    per-element metadata.  This function turns those elements into chunks
+    with two rules that the old "flatten everything then split" approach
+    could not honour:
 
-    Every chunk's ``page_content`` is prefixed with a structured header::
+    * **Tables stay whole.** Elements flagged ``atomic`` (tables from PDFs,
+      CSVs, spreadsheets, and Word docs) become their own chunks and are
+      never split through the middle of a row, so a retrieved fragment never
+      loses its column headers.  Large tables are pre-split into
+      header-repeating blocks by the parsers.
+    * **Prose is merged then split on natural boundaries.** Consecutive text
+      elements from the same page are joined before splitting, so short
+      paragraphs are not stranded as tiny standalone chunks.
 
-        [Source: report.pdf | Page 12 of 48]
-
-    This header survives into the vector store and surfaces in the LLM's
-    context window, so the model always knows the provenance of each passage
-    without requiring a separate metadata column in the database.
+    Every chunk's ``page_content`` is prefixed with a structured provenance
+    header (see :func:`_provenance_header`) that survives into the vector
+    store and the LLM context window.
 
     Args:
         content:        Raw file bytes (e.g. from ``await file.read()``).
-        filename:       Original filename — used to detect the file type and
-                        stored as ``source`` metadata on every chunk.
+        filename:       Original filename — selects the parser and is stored
+                        as ``source`` on every chunk.
         chunk_size:     Override ``settings.CHUNK_SIZE`` for this call.
         chunk_overlap:  Override ``settings.CHUNK_OVERLAP`` for this call.
 
     Returns:
-        A list of ``LCDocument`` objects each carrying at minimum::
+        A list of ``LCDocument`` chunks, each carrying at least
+        ``{"source": filename, "chunk_index": i}`` plus any element metadata
+        (``page_number``/``total_pages`` for PDFs, ``sheet`` for spreadsheets).
 
-            {"source": filename, "chunk_index": i}
-
-        PDF chunks additionally carry ``page_number`` and ``total_pages``.
+    Raises:
+        ValueError:               The file yielded no extractable text.
+        UnsupportedFileTypeError: No parser is registered for the extension.
+        ParserDependencyError:    A required optional dependency is missing.
     """
-    suffix = Path(filename).suffix.lower()
-
-    # ── Load ─────────────────────────────────────────────────────────────────
-    if suffix in _PDF_SUFFIXES:
-        source_docs = _load_pdf_pages(content, filename)
-    else:
-        source_docs = _load_text(content, filename)
-
-    if not source_docs:
+    elements: list[ParsedElement] = parse_document(content, filename)
+    if not elements:
         raise ValueError(f"No extractable text found in '{filename}'.")
 
-    # ── Split ─────────────────────────────────────────────────────────────────
-    # chunk_size=1000 / chunk_overlap=200 is the sweet spot for financial prose:
-    # - 1000 chars ≈ 1–2 paragraphs; paragraphs are not cut in half
-    # - 200-char overlap carries enough context for the LLM to bridge splits
-    #   (e.g. a sentence that starts one chunk and ends another)
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=chunk_size or _settings.CHUNK_SIZE,
         chunk_overlap=chunk_overlap or _settings.CHUNK_OVERLAP,
         length_function=len,
-        # Prefer splitting on paragraph breaks, then sentence boundaries.
+        # Prefer paragraph breaks, then Markdown table rows / line breaks,
+        # then sentence boundaries.
         separators=["\n\n", "\n", ". ", "! ", "? ", " ", ""],
     )
 
-    # split_documents propagates every key from the source doc's metadata dict
-    # (source, page_number, total_pages) into every child chunk automatically.
-    chunks: list[LCDocument] = splitter.split_documents(source_docs)
+    chunks: list[LCDocument] = []
+    text_group: list[str] = []
+    group_meta: dict = {}
+
+    def flush_group() -> None:
+        """Split the buffered prose for the current page into chunks."""
+        nonlocal text_group, group_meta
+        if not text_group:
+            return
+        merged = LCDocument(
+            page_content="\n\n".join(text_group),
+            metadata={"source": filename, **group_meta},
+        )
+        chunks.extend(splitter.split_documents([merged]))
+        text_group = []
+        group_meta = {}
+
+    for element in elements:
+        if element.is_empty():
+            continue
+
+        if element.atomic:
+            # Tables interrupt the prose flow and are emitted whole.
+            flush_group()
+            chunks.append(
+                LCDocument(
+                    page_content=element.content,
+                    metadata={"source": filename, **element.metadata},
+                )
+            )
+            continue
+
+        # Buffer prose, flushing when the page changes so chunks never blend
+        # text across page boundaries (keeps page citations accurate).
+        page = element.metadata.get("page_number")
+        if text_group and page != group_meta.get("page_number"):
+            flush_group()
+        if not text_group:
+            group_meta = dict(element.metadata)
+        text_group.append(element.content)
+
+    flush_group()
 
     if not chunks:
-        raise ValueError(f"File '{filename}' produced no chunks after splitting.")
+        raise ValueError(f"File '{filename}' produced no chunks after parsing.")
 
-    # ── Annotate ──────────────────────────────────────────────────────────────
+    # ── Annotate: chunk index + provenance header ───────────────────────────
     for i, chunk in enumerate(chunks):
         chunk.metadata["chunk_index"] = i
-
-        # Build a provenance header and prepend it to the chunk text.
-        # Because DocumentChunk has no metadata column, this is the only
-        # mechanism that survives into the vector store and reaches the LLM.
-        page_num   = chunk.metadata.get("page_number")
-        total_pages = chunk.metadata.get("total_pages")
-
-        if page_num is not None:
-            header = f"[Source: {filename} | Page {page_num} of {total_pages}]\n\n"
-        else:
-            header = f"[Source: {filename}]\n\n"
-
+        header = _provenance_header(filename, chunk.metadata)
         chunk.page_content = header + chunk.page_content
 
     return chunks

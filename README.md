@@ -126,7 +126,14 @@ fin-advisor-rag/
 │   │   │   ├── openai_provider.py   # ChatOpenAI + OpenAIEmbeddings
 │   │   │   └── factory.py           # get_llm_provider() singleton
 │   │   ├── rag/
-│   │   │   ├── ingestion.py         # PDF / text → chunked LCDocuments
+│   │   │   ├── parsing/             # structure-aware parsers (PDF/CSV/XLSX/DOCX/text)
+│   │   │   │   ├── pdf.py           # text + table extraction, OCR fallback
+│   │   │   │   ├── tabular.py       # row-aware CSV / XLSX → Markdown tables
+│   │   │   │   ├── docx.py          # Word paragraphs, headings, tables
+│   │   │   │   ├── text.py          # encoding-detecting txt/md/html/json
+│   │   │   │   ├── tables.py        # Markdown table rendering helpers
+│   │   │   │   └── cleaning.py      # de-hyphenation, header/footer stripping
+│   │   │   ├── ingestion.py         # parsed elements → table-aware chunked LCDocuments
 │   │   │   ├── embeddings.py        # embed_and_store() batched upsert
 │   │   │   ├── retriever.py         # pgvector cosine similarity search
 │   │   │   └── pipeline.py          # retrieve_context() + format_context()
@@ -220,7 +227,7 @@ User query
 | DB models (SQLAlchemy 2.0) | ✅ Done |
 | Alembic async migrations | ✅ Done |
 | LLM provider factory (Ollama / OpenAI) | ✅ Done |
-| RAG ingestion (PDF + text, chunking) | ✅ Done |
+| RAG ingestion (PDF/CSV/XLSX/DOCX/text, structure- & table-aware chunking) | ✅ Done |
 | pgvector embeddings + similarity search | ✅ Done |
 | LangGraph agent (agent → retrieve → generate) | ✅ Done |
 | Document upload API (`/api/v1/documents`) | ✅ Done |

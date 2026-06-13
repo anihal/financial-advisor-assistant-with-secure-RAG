@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import Document, DocumentChunk
 from app.rag.embeddings import embed_and_store
 from app.rag.ingestion import ingest_file
+from app.rag.parsing import ParserDependencyError, UnsupportedFileTypeError
 
 
 # ---------------------------------------------------------------------------
@@ -29,6 +30,15 @@ class DuplicateDocumentError(Exception):
 
 class EmptyDocumentError(Exception):
     """Raised when the uploaded file contains no extractable text."""
+
+
+class UnsupportedDocumentError(Exception):
+    """Raised when no parser is registered for the uploaded file type."""
+
+
+class DocumentProcessingError(Exception):
+    """Raised when parsing fails for an environmental reason (e.g. a missing
+    optional dependency) rather than because the file itself is empty."""
 
 
 # ---------------------------------------------------------------------------
@@ -82,9 +92,16 @@ async def upload_document(
     db.add(doc)
     await db.flush([doc])  # populate doc.id
 
-    # ── 3. Ingest (split) ───────────────────────────────────────────────────
+    # ── 3. Ingest (parse + split) ───────────────────────────────────────────
     try:
         chunks = ingest_file(content=content, filename=filename)
+    except UnsupportedFileTypeError as exc:
+        # Subclass of ValueError — must be caught first.
+        doc.status = "error"
+        raise UnsupportedDocumentError(str(exc)) from exc
+    except ParserDependencyError as exc:
+        doc.status = "error"
+        raise DocumentProcessingError(str(exc)) from exc
     except ValueError as exc:
         doc.status = "error"
         raise EmptyDocumentError(str(exc)) from exc
